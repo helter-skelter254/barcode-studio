@@ -1,169 +1,191 @@
 <!doctype html>
 <!--
-  index.html — the page structure.
+  index.html — page structure. Looks: css/styles.css. Behaviour: js/app.js.
+  Templates: js/templates.js. Types: js/formats.js.
 
-  This file only says WHAT is on the page (menus, inputs, buttons, preview).
-    - How it looks is in   css/styles.css
-    - How it behaves is in js/app.js
-    - The form templates are in js/templates.js
-    - The list of barcode types is in js/formats.js
-
-  An "id" attribute (like id="format") is a unique name that app.js uses to
-  find that element. If you rename an id here, rename it in app.js too.
+  Every id here is used by app.js. Renaming one means renaming it there too.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Barcode studio</title>
-
-  <!-- Fonts from Google Fonts. If they can't load, the page uses system fonts. -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&display=swap">
-
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
-<div class="wrap">
 
-  <!-- ===== Header: title and the Single / Batch switch ===== -->
-  <header>
-    <div>
-      <h1><span class="bars" aria-hidden="true">||||</span>Barcode studio</h1>
-      <p class="tagline">Fill in a form, pick a barcode type, and save it as PNG or SVG.</p>
+<div class="chrome">
+  <div class="chrome-in">
+    <a class="mark" href="./"><span class="bars" aria-hidden="true">||||</span>Barcode studio<i class="caret" aria-hidden="true"></i></a>
+    <div class="chrome-right">
+      <div class="modes" role="tablist" aria-label="Mode">
+        <button type="button" id="tab-single" role="tab" aria-selected="true">Single</button>
+        <button type="button" id="tab-batch" role="tab" aria-selected="false">Batch</button>
+      </div>
+      <span class="credits">credits <b>10</b>/10</span>
     </div>
-    <div class="tabs" role="tablist" aria-label="Mode">
-      <button type="button" id="tab-single" role="tab" aria-selected="true">Single</button>
-      <button type="button" id="tab-batch" role="tab" aria-selected="false">Batch</button>
-    </div>
-  </header>
+  </div>
+</div>
 
-  <div class="grid">
+<main class="shell">
 
-    <!-- ===== Left column: all the settings ===== -->
+  <div class="intro">
+    <h1>Barcode studio</h1>
+    <p class="deck">Nineteen symbologies · PNG &amp; SVG · runs offline</p>
+  </div>
+
+  <div class="cols">
+
     <form class="panel" id="settings" autocomplete="off">
 
-      <!-- Step 1: what kind of data -->
-      <div class="step" id="template-step">
-        <p class="step-label"><span class="step-num">1</span>What are you encoding?</p>
-        <div class="field">
-          <label for="template">Template</label>
-          <select id="template"></select>
-          <p class="hint" id="template-desc"></p>
-        </div>
-      </div>
-
-      <!-- Step 2: the data-entry form. app.js fills this in from templates.js -->
-      <div class="step" id="fields-step">
-        <p class="step-label"><span class="step-num">2</span>Enter the details</p>
-        <div id="fields" class="fields"></div>
-        <div class="btns">
-          <button type="button" class="btn" id="sample-btn">Fill with example</button>
-          <button type="button" class="btn" id="clear-btn">Clear</button>
-        </div>
-      </div>
-
-      <!-- Batch mode replaces step 2 with a list -->
-      <div class="step" id="batch-step" hidden>
-        <p class="step-label"><span class="step-num">2</span>One barcode per line</p>
-        <div class="field">
-          <label for="batch-data">Data</label>
-          <textarea id="batch-data" rows="8" spellcheck="false"></textarea>
-          <p class="hint">Up to 200 lines. Empty lines are skipped.</p>
-        </div>
-      </div>
-
-      <!-- Step 3: barcode type and look -->
-      <div class="step">
-        <p class="step-label"><span class="step-num">3</span>Choose the barcode</p>
-        <div class="field">
-          <label for="format">Barcode type</label>
-          <select id="format"></select>
-          <p class="hint" id="format-hint"></p>
-        </div>
-
-        <details class="more" id="look">
-          <summary>Size and appearance</summary>
-          <div class="more-body">
-            <div class="field">
-              <div class="range-head"><label for="scale">Module scale</label><output id="scale-out" for="scale"></output></div>
-              <input type="range" id="scale" min="1" max="10" step="1" value="3">
-            </div>
-            <div class="field" id="height-field">
-              <div class="range-head"><label for="height">Bar height</label><output id="height-out" for="height"></output></div>
-              <input type="range" id="height" min="5" max="50" step="1" value="15">
-            </div>
-            <div class="field">
-              <div class="range-head"><label for="padding">Blank margin</label><output id="padding-out" for="padding"></output></div>
-              <input type="range" id="padding" min="0" max="20" step="1" value="6">
-            </div>
-            <div class="row">
-              <div class="field"><label for="fg">Bars</label><input type="color" id="fg" value="#000000"></div>
-              <div class="field"><label for="bgc">Background</label><input type="color" id="bgc" value="#ffffff"></div>
-            </div>
-            <div class="field">
-              <span class="lbl" id="rotate-lbl">Rotation</span>
-              <div class="seg" id="rotate" role="group" aria-labelledby="rotate-lbl">
-                <button type="button" data-v="N" aria-pressed="true">0°</button>
-                <button type="button" data-v="R" aria-pressed="false">90°</button>
-                <button type="button" data-v="I" aria-pressed="false">180°</button>
-                <button type="button" data-v="L" aria-pressed="false">270°</button>
-              </div>
-            </div>
-            <label class="check" id="text-field"><input type="checkbox" id="showtext" checked> Print readable text under the bars</label>
-            <!-- Extra settings for QR and PDF417 appear here -->
-            <div id="extra-opts" class="field" hidden></div>
+      <section class="sec" id="template-step">
+        <div class="rail"><span class="ix">01</span><span class="rule" aria-hidden="true"></span></div>
+        <div class="body">
+          <h2>Encoding</h2>
+          <div class="field">
+            <label for="template">Template</label>
+            <select id="template"></select>
+            <p class="hint" id="template-desc"></p>
           </div>
-        </details>
-      </div>
+        </div>
+      </section>
+
+      <section class="sec" id="fields-step">
+        <div class="rail"><span class="ix">02</span><span class="rule" aria-hidden="true"></span></div>
+        <div class="body">
+          <h2>Details</h2>
+          <div id="fields" class="fields"></div>
+          <div class="btns">
+            <button type="button" class="btn" id="sample-btn">Fill with example</button>
+            <button type="button" class="btn" id="clear-btn">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" id="batch-step" hidden>
+        <div class="rail"><span class="ix">02</span><span class="rule" aria-hidden="true"></span></div>
+        <div class="body">
+          <h2>Batch data</h2>
+          <div class="field">
+            <label for="batch-data">One barcode per line</label>
+            <textarea id="batch-data" rows="8" spellcheck="false"></textarea>
+            <p class="hint">Up to 200 lines. Empty lines are skipped.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <div class="rail"><span class="ix">03</span><span class="rule" aria-hidden="true"></span></div>
+        <div class="body">
+          <h2>Symbology</h2>
+          <div class="field">
+            <label for="format">Barcode type</label>
+            <select id="format"></select>
+            <p class="hint" id="format-hint"></p>
+          </div>
+
+          <details class="more" id="look">
+            <summary>Size and appearance</summary>
+            <div class="more-body">
+              <div class="field">
+                <div class="range-head"><label for="scale">Module scale</label><output id="scale-out" for="scale"></output></div>
+                <input type="range" id="scale" min="1" max="10" step="1" value="3">
+              </div>
+              <div class="field" id="height-field">
+                <div class="range-head"><label for="height">Bar height</label><output id="height-out" for="height"></output></div>
+                <input type="range" id="height" min="5" max="50" step="1" value="15">
+              </div>
+              <div class="field">
+                <div class="range-head"><label for="padding">Blank margin</label><output id="padding-out" for="padding"></output></div>
+                <input type="range" id="padding" min="0" max="20" step="1" value="6">
+              </div>
+              <div class="row">
+                <div class="field"><label for="fg">Bars</label><input type="color" id="fg" value="#000000"></div>
+                <div class="field"><label for="bgc">Background</label><input type="color" id="bgc" value="#ffffff"></div>
+              </div>
+              <div class="field">
+                <span class="lbl" id="rotate-lbl">Rotation</span>
+                <div class="seg" id="rotate" role="group" aria-labelledby="rotate-lbl">
+                  <button type="button" data-v="N" aria-pressed="true">0°</button>
+                  <button type="button" data-v="R" aria-pressed="false">90°</button>
+                  <button type="button" data-v="I" aria-pressed="false">180°</button>
+                  <button type="button" data-v="L" aria-pressed="false">270°</button>
+                </div>
+              </div>
+              <label class="check" id="text-field"><input type="checkbox" id="showtext" checked> Print readable text under the bars</label>
+              <div id="extra-opts" class="field" hidden></div>
+            </div>
+          </details>
+        </div>
+      </section>
     </form>
 
-    <!-- ===== Right column: the preview ===== -->
-    <section class="stage" aria-live="polite">
+    <aside class="readout" aria-live="polite">
 
-      <div id="single-view" class="stage">
+      <div id="single-view">
+        <div class="readout-bar">
+          <span class="rb-label">Readout</span>
+          <span class="lamp" id="lamp" aria-hidden="true">ready</span>
+        </div>
+
         <div class="bench">
           <div class="label-card">
             <span class="loading" id="loading">Loading barcode engine…</span>
             <canvas id="canvas" hidden></canvas>
           </div>
         </div>
-        <p class="status" id="status"></p>
-        <div class="meta" id="meta"></div>
-        <div class="btns">
-          <button type="button" class="btn primary" id="dl-png" disabled>Download PNG</button>
-          <button type="button" class="btn" id="dl-svg" disabled>Download SVG</button>
-          <button type="button" class="btn" id="copy-svg" disabled>Copy SVG code</button>
+
+        <div class="strip meta" id="meta"></div>
+
+        <div class="acts">
+          <p class="status" id="status"></p>
+          <button type="button" class="btn primary wide" id="dl-png" disabled>Download PNG</button>
+          <div class="btns">
+            <button type="button" class="btn" id="dl-svg" disabled>Download SVG</button>
+            <button type="button" class="btn" id="copy-svg" disabled>Copy SVG</button>
+          </div>
         </div>
-        <!-- Shows the exact text inside the barcode, so you can see what each template builds -->
+
         <div class="encoded">
-          <p class="step-label">Data inside the barcode</p>
+          <h2>Encoded payload</h2>
           <pre id="encoded"></pre>
         </div>
       </div>
 
-      <div id="batch-view" class="stage" hidden>
-        <div class="btns">
-          <button type="button" class="btn primary" id="batch-dl-all">Download all as PNG</button>
+      <div id="batch-view" hidden>
+        <div class="readout-bar">
+          <span class="rb-label">Batch</span>
           <span class="meta" id="batch-meta"></span>
+        </div>
+        <div class="acts">
+          <button type="button" class="btn primary wide" id="batch-dl-all">Download all as PNG</button>
         </div>
         <div class="batch-grid" id="batch-grid"></div>
       </div>
-    </section>
+
+    </aside>
+  </div>
+</main>
+
+<!-- Confirmation dialog — needs the three hooks listed at the end of styles.css -->
+<div class="modal" id="confirm" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <span class="lamp on" aria-hidden="true">confirm</span>
+    <h3 id="confirm-title">Are you sure?</h3>
+    <p class="hint">The barcode is drawn from exactly these fields. Check them before you commit.</p>
+    <div class="btns">
+      <button type="button" class="btn primary" id="confirm-yes">Create</button>
+      <button type="button" class="btn" id="confirm-no">Cancel</button>
+    </div>
   </div>
 </div>
 
-<!--
-  Scripts load in this order because each one uses things the one before it created.
-  1. bwip-js: the open-source library (MIT licence) that actually draws barcodes.
-     To work offline, download bwip-js-min.js into the js/ folder and change
-     the src below to "js/bwip-js-min.js".
-  2. formats.js   -> creates BARCODE_FORMATS
-  3. templates.js -> creates BARCODE_TEMPLATES
-  4. app.js       -> uses all of the above to run the page
--->
-<script src="https://cdn.jsdelivr.net/npm/bwip-js@4.11.4/dist/bwip-js-min.js"></script>
+<!-- Local copy: download bwip-js-min.js into js/ and swap the src below.
+     CDN fallback: https://cdn.jsdelivr.net/npm/bwip-js@4.11.4/dist/bwip-js-min.js -->
+<script src="js/bwip-js-min.js"></script>
 <script src="js/formats.js"></script>
 <script src="js/templates.js"></script>
 <script src="js/app.js"></script>

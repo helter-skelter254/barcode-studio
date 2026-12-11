@@ -1,585 +1,505 @@
 /*
-  app.js — makes the page work.
+  app.js — behaviour.
 
-  Rough flow:
-    1. Fill the Template and Barcode type menus.
-    2. Draw the input fields for the chosen template.
-    3. Whenever you type or change a setting, call update():
-         - the template's build() turns your inputs into barcode text
-         - bwipjs.toCanvas() draws that text as a barcode
-    4. The download buttons save the drawn barcode as PNG or SVG.
-
-  Everything is wrapped in (function () { ... })(); so the variables here
-  don't clash with variables from other scripts.
+  Builds the form from the selected template, validates it, draws the barcode
+  with bwip-js, and handles the downloads, batch mode and confirmation dialog.
 */
-
 (function () {
   "use strict";
 
-  const FORMATS = window.BARCODE_FORMATS;
-  const FORMAT_BY_ID = window.BARCODE_BY_ID;
-  const TEMPLATES = window.BARCODE_TEMPLATES;
-  const TEMPLATE_BY_ID = window.TEMPLATE_BY_ID;
+  const $ = id => document.getElementById(id);
 
-  // ---------------------------------------------------------------------
-  // 1. Find the page elements we need (by their id in index.html)
-  // ---------------------------------------------------------------------
-  const $ = function (id) { return document.getElementById(id); };
   const el = {
+    tabSingle: $("tab-single"), tabBatch: $("tab-batch"),
     template: $("template"), templateDesc: $("template-desc"),
-    templateStep: $("template-step"), fieldsStep: $("fields-step"), batchStep: $("batch-step"),
-    fields: $("fields"), sampleBtn: $("sample-btn"), clearBtn: $("clear-btn"),
-    batch: $("batch-data"),
+    fieldsStep: $("fields-step"), fields: $("fields"),
+    sampleBtn: $("sample-btn"), clearBtn: $("clear-btn"),
+    batchStep: $("batch-step"), batchData: $("batch-data"),
     format: $("format"), formatHint: $("format-hint"),
-    scale: $("scale"), height: $("height"), padding: $("padding"),
-    scaleOut: $("scale-out"), heightOut: $("height-out"), paddingOut: $("padding-out"),
-    fg: $("fg"), bgc: $("bgc"), rotate: $("rotate"), showtext: $("showtext"),
-    heightField: $("height-field"), textField: $("text-field"), extra: $("extra-opts"),
-    canvas: $("canvas"), loading: $("loading"), status: $("status"), meta: $("meta"), encoded: $("encoded"),
-    dlPng: $("dl-png"), dlSvg: $("dl-svg"), copySvg: $("copy-svg"),
+    look: $("look"),
+    scale: $("scale"), scaleOut: $("scale-out"),
+    height: $("height"), heightOut: $("height-out"), heightField: $("height-field"),
+    padding: $("padding"), paddingOut: $("padding-out"),
+    fg: $("fg"), bgc: $("bgc"), rotate: $("rotate"),
+    showtext: $("showtext"), textField: $("text-field"),
+    extraOpts: $("extra-opts"),
     singleView: $("single-view"), batchView: $("batch-view"),
-    batchGrid: $("batch-grid"), batchMeta: $("batch-meta"), batchDlAll: $("batch-dl-all"),
-    tabSingle: $("tab-single"), tabBatch: $("tab-batch")
+    canvas: $("canvas"), loading: $("loading"), status: $("status"),
+    meta: $("meta"), lamp: $("lamp"), encoded: $("encoded"),
+    dlPng: $("dl-png"), dlSvg: $("dl-svg"), copySvg: $("copy-svg"),
+    batchDlAll: $("batch-dl-all"), batchMeta: $("batch-meta"), batchGrid: $("batch-grid"),
+    confirm: $("confirm"), confirmYes: $("confirm-yes"), confirmNo: $("confirm-no")
   };
 
-  // ---------------------------------------------------------------------
-  // 2. State: everything you've chosen, kept in one object
-  // ---------------------------------------------------------------------
   const state = {
-    mode: "single",     // "single" or "batch"
-    template: "text",
-    rotate: "N",        // N = normal, R = right, I = inverted, L = left
-    qrEc: "M",          // QR error correction level
-    pdfCols: 0,         // PDF417 columns (0 = automatic)
-    pdfEc: 2,           // PDF417 error level
-    values: {}          // what you typed, per template: values.vcard.first = "Layla"
+    mode: "single",
+    template: BARCODE_TEMPLATES[0],
+    format: BARCODE_FORMATS[0],
+    rotate: "N",
+    eclevel: "M",
+    columns: 4,
+    svg: "",
+    ready: false,
+    batch: []
   };
 
-  // Settings are saved in the browser (localStorage) so they survive a reload.
-  // try/catch is used because some browsers block storage in private mode.
-  const STORE_KEY = "barcode-studio-v2";
-  function saveSettings() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        state: state, format: el.format.value, batch: el.batch.value,
-        scale: el.scale.value, height: el.height.value, padding: el.padding.value,
-        fg: el.fg.value, bg: el.bgc.value, showtext: el.showtext.checked
-      }));
-    } catch (e) { /* storage not available; nothing to do */ }
-  }
-  function loadSettings() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
-      if (!saved) return null;
-      Object.assign(state, saved.state);
-      if (!TEMPLATE_BY_ID[state.template]) state.template = "text";
-      el.batch.value = saved.batch || "";
-      el.scale.value = saved.scale; el.height.value = saved.height; el.padding.value = saved.padding;
-      el.fg.value = saved.fg; el.bgc.value = saved.bg; el.showtext.checked = !!saved.showtext;
-      return saved;
-    } catch (e) { return null; }
-  }
+  let drawTimer = null;
+  let pending = null;
 
-  // ---------------------------------------------------------------------
-  // 3. Menus: templates and barcode types
-  // ---------------------------------------------------------------------
-  TEMPLATES.forEach(function (t) {
-    const option = document.createElement("option");
-    option.value = t.id;
-    option.textContent = t.name;
-    el.template.appendChild(option);
-  });
+  /* ---------- build the two dropdowns ---------- */
 
-  // Rebuilds the Barcode type menu. In single mode a template can limit
-  // which types are offered (a Wi-Fi code only works as a QR code, for example).
-  function fillFormatMenu() {
-    const tpl = TEMPLATE_BY_ID[state.template];
-    const allowed = (state.mode === "single" && tpl.formats) ? tpl.formats : null;
-    const previous = el.format.value;
-    el.format.innerHTML = "";
+  BARCODE_TEMPLATES.forEach(t => el.template.add(new Option(t.label, t.id)));
+  BARCODE_FORMATS.forEach(f => el.format.add(new Option(f.label, f.bcid)));
 
-    FORMATS.forEach(function (group) {
-      const items = group.items.filter(function (f) { return !allowed || allowed.indexOf(f.id) !== -1; });
-      if (!items.length) return;
-      const optgroup = document.createElement("optgroup");
-      optgroup.label = group.group;
-      items.forEach(function (f) {
-        const option = document.createElement("option");
-        option.value = f.id;
-        option.textContent = f.name;
-        optgroup.appendChild(option);
-      });
-      el.format.appendChild(optgroup);
-    });
-
-    // Keep the previous choice if it's still allowed, otherwise use the template's first choice.
-    const stillThere = Array.prototype.some.call(el.format.options, function (o) { return o.value === previous; });
-    el.format.value = stillThere ? previous : (allowed ? allowed[0] : "code128");
-    applyFormatUI();
-  }
-
-  // Shows or hides settings that only apply to some barcode types.
-  function applyFormatUI() {
-    const fmt = FORMAT_BY_ID[el.format.value];
-    el.formatHint.textContent = fmt.hint;
-    el.heightField.hidden = fmt.dim !== 1;              // bar height is only for 1D codes
-    el.textField.hidden = fmt.dim !== 1 || !!fmt.noText; // so is the text under the bars
-    renderExtraOptions(fmt);
-  }
-
-  // ---------------------------------------------------------------------
-  // 4. The data-entry form for the chosen template
-  // ---------------------------------------------------------------------
-  function sampleValues(tpl) {
-    const values = {};
-    tpl.fields.forEach(function (f) { values[f.id] = f.sample; });
-    // For free text, use the example that fits the chosen barcode type.
-    if (tpl.id === "text" && FORMAT_BY_ID[el.format.value]) values.text = FORMAT_BY_ID[el.format.value].sample;
-    return values;
-  }
+  /* ---------- template fields ---------- */
 
   function renderFields() {
-    const tpl = TEMPLATE_BY_ID[state.template];
-    el.templateDesc.textContent = tpl.description;
-    el.fields.innerHTML = "";
-    const values = state.values[tpl.id] || {};
+    const t = state.template;
+    el.fields.textContent = "";
+    el.templateDesc.textContent = t.desc || "";
 
-    tpl.fields.forEach(function (f) {
-      const inputId = "f-" + tpl.id + "-" + f.id;
-      const value = values[f.id];
-      let wrapper;
+    t.fields.forEach(f => {
+      const wrap = document.createElement("div");
+      wrap.className = "field" + (f.full ? " full" : "");
 
-      if (f.type === "checkbox") {
-        wrapper = document.createElement("label");
-        wrapper.className = "check full";
+      if (f.type === "check") {
+        const lab = document.createElement("label");
+        lab.className = "check";
         const box = document.createElement("input");
         box.type = "checkbox";
-        box.id = inputId;
-        box.checked = !!value;
-        box.addEventListener("change", function () { setValue(f.id, box.checked); });
-        wrapper.append(box, " " + f.label);
+        box.name = f.name;
+        lab.append(box, document.createTextNode(" " + f.label));
+        wrap.append(lab);
       } else {
-        wrapper = document.createElement("div");
-        wrapper.className = "field" + (f.type === "textarea" ? " full" : "");
-        const label = document.createElement("label");
-        label.htmlFor = inputId;
-        label.textContent = f.label;
+        const lab = document.createElement("label");
+        lab.htmlFor = "f-" + f.name;
+        lab.textContent = f.label;
         if (f.required) {
-          const star = document.createElement("span");
-          star.className = "req"; star.textContent = "*"; star.title = "Required";
-          label.appendChild(star);
+          const req = document.createElement("span");
+          req.className = "req";
+          req.textContent = "*";
+          lab.append(req);
         }
+        wrap.append(lab);
 
         let input;
         if (f.type === "textarea") {
           input = document.createElement("textarea");
           input.rows = 3;
-          input.spellcheck = false;
         } else if (f.type === "select") {
           input = document.createElement("select");
-          f.options.forEach(function (pair) {
-            const option = document.createElement("option");
-            option.value = pair[0]; option.textContent = pair[1];
-            input.appendChild(option);
-          });
+          (f.options || []).forEach(([val, text]) => input.add(new Option(text, val)));
         } else {
           input = document.createElement("input");
-          input.type = f.type;
+          input.type = f.type === "number" ? "text" : f.type;
+          if (f.type === "date") input.type = "date";
         }
-        input.id = inputId;
-        if (f.maxLength) input.maxLength = f.maxLength;
-        input.value = value == null ? (f.type === "select" ? f.options[0][0] : "") : value;
-        input.addEventListener("input", function () { setValue(f.id, input.value); });
-        input.addEventListener("change", function () { setValue(f.id, input.value); });
+        input.id = "f-" + f.name;
+        input.name = f.name;
+        if (f.sample) input.dataset.sample = f.sample;
+        wrap.append(input);
 
-        wrapper.append(label, input);
-        if (f.hint) {
+        if (f.msg) {
           const hint = document.createElement("p");
-          hint.className = "hint"; hint.textContent = f.hint;
-          wrapper.appendChild(hint);
+          hint.className = "hint";
+          hint.textContent = f.msg;
+          wrap.append(hint);
         }
       }
-      el.fields.appendChild(wrapper);
+
+      el.fields.append(wrap);
     });
+
+    el.fields.addEventListener("input", scheduleDraw);
+    el.fields.addEventListener("change", scheduleDraw);
+    scheduleDraw();
   }
 
-  function setValue(fieldId, value) {
-    state.values[state.template] = state.values[state.template] || {};
-    state.values[state.template][fieldId] = value;
-    update();
+  function readValues() {
+    const v = {};
+    el.fields.querySelectorAll("[name]").forEach(n => {
+      v[n.name] = n.type === "checkbox" ? n.checked : n.value;
+    });
+    return v;
   }
 
-  function chooseTemplate(id) {
-    state.template = id;
-    el.template.value = id;
-    fillFormatMenu();
-    // The first time you open a template, fill it with the example so the preview isn't empty.
-    if (!state.values[id]) state.values[id] = sampleValues(TEMPLATE_BY_ID[id]);
-    renderFields();
-    update();
+  function validate() {
+    let ok = true;
+    state.template.fields.forEach(f => {
+      const node = el.fields.querySelector(`[name="${f.name}"]`);
+      if (!node) return;
+      const raw = node.type === "checkbox" ? node.checked : node.value.trim();
+      let bad = f.required && !raw;
+      if (!bad && f.pattern && raw) bad = !new RegExp(f.pattern).test(raw);
+      node.classList.toggle("invalid", bad);
+      if (bad) ok = false;
+    });
+    return ok;
   }
 
-  // ---------------------------------------------------------------------
-  // 5. Extra settings for QR Code and PDF417
-  // ---------------------------------------------------------------------
-  function renderExtraOptions(fmt) {
-    el.extra.innerHTML = "";
-    el.extra.hidden = !fmt.opts;
-
-    if (fmt.opts === "qr") {
-      el.extra.innerHTML =
-        '<span class="lbl" id="ec-lbl">QR error correction</span>' +
-        '<div class="seg" id="qr-ec" role="group" aria-labelledby="ec-lbl">' +
-        ["L", "M", "Q", "H"].map(function (v) {
-          return '<button type="button" data-v="' + v + '" aria-pressed="' + (v === state.qrEc) + '">' + v + "</button>";
-        }).join("") +
-        '</div><p class="hint">How much of the code can be damaged and still scan: L 7%, M 15%, Q 25%, H 30%.</p>';
-      wireToggleGroup($("qr-ec"), function (v) { state.qrEc = v; update(); });
-    }
-
-    if (fmt.opts === "pdf417") {
-      el.extra.innerHTML =
-        '<div class="row">' +
-        '<div class="field"><label for="pdf-cols">PDF417 columns</label>' +
-        '<input type="number" id="pdf-cols" min="0" max="30" value="' + state.pdfCols + '"><p class="hint">0 = automatic</p></div>' +
-        '<div class="field"><label for="pdf-ec">Error level</label>' +
-        '<input type="number" id="pdf-ec" min="0" max="8" value="' + state.pdfEc + '"><p class="hint">0 to 8</p></div>' +
-        "</div>";
-      $("pdf-cols").addEventListener("input", function (e) { state.pdfCols = clampInt(e.target.value, 0, 30); update(); });
-      $("pdf-ec").addEventListener("input", function (e) { state.pdfEc = clampInt(e.target.value, 0, 8); update(); });
+  function buildData() {
+    if (!validate()) return "";
+    try {
+      return state.template.build(readValues());
+    } catch (e) {
+      return "";
     }
   }
 
-  function clampInt(v, lo, hi) {
-    v = parseInt(v, 10);
-    return isNaN(v) ? lo : Math.max(lo, Math.min(hi, v));
+  /* ---------- format selection and extras ---------- */
+
+  function applyFormat(bcid) {
+    const f = BARCODE_FORMATS.find(x => x.bcid === bcid) || BARCODE_FORMATS[0];
+    state.format = f;
+    el.formatHint.textContent = f.hint;
+    el.heightField.hidden = f.twod;
+    el.textField.hidden = f.twod;
+    buildExtras(f.extras);
+    scheduleDraw();
   }
 
-  // Makes a row of buttons behave like "pick one" (used for rotation and QR level).
-  function wireToggleGroup(group, onPick) {
-    group.addEventListener("click", function (e) {
-      const btn = e.target.closest("button[data-v]");
-      if (!btn) return;
-      group.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(b === btn)); });
-      onPick(btn.dataset.v);
+  function buildExtras(kind) {
+    el.extraOpts.textContent = "";
+    el.extraOpts.hidden = !kind;
+    if (!kind) return;
+
+    if (kind === "qr") {
+      el.extraOpts.append(segRow("Error correction", ["L", "M", "Q", "H"],
+        () => state.eclevel, v => { state.eclevel = v; scheduleDraw(); }));
+    }
+
+    if (kind === "pdf417") {
+      const lab = document.createElement("label");
+      lab.textContent = "Columns";
+      const num = document.createElement("input");
+      num.type = "number";
+      num.min = "1";
+      num.max = "30";
+      num.value = state.columns;
+      num.addEventListener("input", () => {
+        state.columns = Math.min(30, Math.max(1, Number(num.value) || 1));
+        scheduleDraw();
+      });
+      el.extraOpts.append(lab, num);
+      el.extraOpts.append(segRow("Error correction", ["0", "2", "4", "6", "8"],
+        () => String(state.columnsEcc ?? 2), v => { state.columnsEcc = v; scheduleDraw(); }));
+    }
+  }
+
+  function segRow(title, values, get, set) {
+    const wrap = document.createElement("div");
+    const lab = document.createElement("span");
+    lab.className = "lbl";
+    lab.textContent = title;
+    const seg = document.createElement("div");
+    seg.className = "seg";
+    values.forEach(v => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = v;
+      b.setAttribute("aria-pressed", String(get() === v));
+      b.addEventListener("click", () => {
+        seg.querySelectorAll("button").forEach(o => o.setAttribute("aria-pressed", String(o === b)));
+        set(v);
+      });
+      seg.append(b);
     });
+    wrap.append(lab, seg);
+    return wrap;
   }
-  wireToggleGroup(el.rotate, function (v) { state.rotate = v; update(); });
 
-  // ---------------------------------------------------------------------
-  // 6. Turning settings into bwip-js options
-  //    (full option list: https://github.com/metafloor/bwip-js#browser-usage)
-  // ---------------------------------------------------------------------
-  function barcodeOptions(text) {
-    const fmt = FORMAT_BY_ID[el.format.value];
-    const opts = {
-      bcid: fmt.id,                 // which barcode type
-      text: text,                   // the data to encode
+  /* ---------- drawing ---------- */
+
+  function scheduleDraw() {
+    clearTimeout(drawTimer);
+    drawTimer = setTimeout(draw, 220);
+  }
+
+  function options(text) {
+    const o = {
+      bcid: state.format.bcid,
+      text: text,
       scale: Number(el.scale.value),
-      rotate: state.rotate,
       paddingwidth: Number(el.padding.value),
       paddingheight: Number(el.padding.value),
-      barcolor: el.fg.value.slice(1),          // "#000000" -> "000000"
-      backgroundcolor: el.bgc.value.slice(1)
+      rotate: state.rotate,
+      backgroundcolor: el.bgc.value.replace("#", "")
     };
-    if (fmt.dim === 1) {
-      opts.height = Number(el.height.value);   // in millimetres
-      if (el.showtext.checked && !fmt.noText) {
-        opts.includetext = true;
-        opts.textxalign = "center";
-      }
+    if (!state.format.twod) {
+      o.height = Number(el.height.value);
+      o.includetext = el.showtext.checked;
+      o.textxalign = "center";
     }
-    if (fmt.opts === "qr") opts.eclevel = state.qrEc;
-    if (fmt.opts === "pdf417") {
-      if (state.pdfCols > 0) opts.columns = state.pdfCols;
-      opts.eclevel = state.pdfEc;
+    if (state.format.extras === "qr") o.eclevel = state.eclevel;
+    if (state.format.extras === "pdf417") {
+      o.columns = state.columns;
+      o.eclevel = Number(state.columnsEcc ?? 2);
     }
-    return opts;
+    return o;
   }
 
-  // bwip-js errors look like "bwipp.ean13badLength: ..." — this keeps the readable part.
-  function friendlyError(err) {
-    let msg = String(err && err.message ? err.message : err);
-    msg = msg.replace(/^bwipp\.\w+#?\d*:\s*/i, "").replace(/^Error:\s*/i, "");
-    return msg.charAt(0).toUpperCase() + msg.slice(1);
-  }
-
-  // ---------------------------------------------------------------------
-  // 7. Drawing a single barcode
-  // ---------------------------------------------------------------------
-  let current = null; // the last barcode drawn successfully, used by the download buttons
-
-  function renderSingle() {
-    const tpl = TEMPLATE_BY_ID[state.template];
-    const fmt = FORMAT_BY_ID[el.format.value];
-    el.status.className = "status";
-    el.status.textContent = "";
-
-    let text;
-    try {
-      text = tpl.build(state.values[tpl.id] || {});
-    } catch (err) {
-      return showProblem(err.message);
-    }
-    el.encoded.textContent = text;
-
-    try {
-      const opts = barcodeOptions(text);
-      bwipjs.toCanvas(el.canvas, opts);   // <- the library draws the barcode here
-      el.canvas.hidden = false;
-      current = { opts: opts, fmt: fmt, text: text };
-      setDownloadButtons(true);
-      el.meta.innerHTML =
-        "<span><b>" + fmt.name + '</b><span class="tag">' + fmt.dim + "D</span></span>" +
-        "<span>" + el.canvas.width + " × " + el.canvas.height + " px</span>" +
-        "<span>" + new Blob([text]).size + " bytes of data</span>";
-    } catch (err) {
-      showProblem(friendlyError(err) + ". Check the data against the hint under Barcode type.");
-    }
-  }
-
-  function showProblem(message) {
-    current = null;
-    setDownloadButtons(false);
-    el.canvas.hidden = true;
-    el.meta.innerHTML = "";
-    el.status.className = "status err";
-    el.status.textContent = message;
-  }
-
-  function setDownloadButtons(on) {
-    [el.dlPng, el.dlSvg, el.copySvg].forEach(function (b) { b.disabled = !on; });
-  }
-
-  // ---------------------------------------------------------------------
-  // 8. Saving files
-  // ---------------------------------------------------------------------
-  // Makes a safe file name from the data, e.g. "SKU-10021" -> "SKU-10021"
-  function safeName(s) {
-    return (s || "barcode").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "barcode";
-  }
-
-  // Browsers save a file when you "click" a link that has a download name.
-  function triggerDownload(href, filename) {
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-
-  function downloadCanvas(canvas, baseName) {
-    canvas.toBlob(function (blob) {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      triggerDownload(url, baseName + ".png");
-      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    }, "image/png");
-  }
-
-  function downloadText(text, filename, type) {
-    const url = URL.createObjectURL(new Blob([text], { type: type }));
-    triggerDownload(url, filename);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-  }
-
-  function currentFileName() {
-    return state.template + "_" + current.fmt.id + "_" + safeName(current.text.split("\n")[0]);
-  }
-
-  el.dlPng.addEventListener("click", function () {
-    if (current) downloadCanvas(el.canvas, currentFileName());
-  });
-
-  el.dlSvg.addEventListener("click", function () {
-    if (!current) return;
-    // SVG is a vector format: it stays sharp at any size, which printers prefer.
-    downloadText(bwipjs.toSVG(current.opts), currentFileName() + ".svg", "image/svg+xml");
-  });
-
-  el.copySvg.addEventListener("click", function () {
-    if (!current) return;
-    const svg = bwipjs.toSVG(current.opts);
-    const done = function () { el.status.className = "status ok"; el.status.textContent = "SVG code copied."; };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(svg).then(done, function () { oldStyleCopy(svg, done); });
-    } else {
-      oldStyleCopy(svg, done);
-    }
-  });
-
-  // Fallback for browsers that don't allow navigator.clipboard (e.g. some file:// pages).
-  function oldStyleCopy(text, done) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); done(); } catch (e) { /* ignore */ }
-    ta.remove();
-  }
-
-  // ---------------------------------------------------------------------
-  // 9. Batch mode: one barcode per line
-  // ---------------------------------------------------------------------
-  let batchItems = [];
-
-  function renderBatch() {
-    const fmt = FORMAT_BY_ID[el.format.value];
-    const lines = el.batch.value.split(/\r?\n/)
-      .map(function (s) { return s.trim(); })
-      .filter(Boolean)
-      .slice(0, 200);
-
-    el.batchGrid.innerHTML = "";
-    batchItems = [];
-
-    if (!lines.length) {
-      el.batchGrid.innerHTML = '<div class="empty">Add one value per line on the left to make a barcode for each.</div>';
-      el.batchMeta.textContent = "";
-      el.batchDlAll.disabled = true;
+  function draw() {
+    if (state.mode !== "single") return;
+    if (typeof bwipjs === "undefined") {
+      el.loading.hidden = false;
+      el.loading.textContent = "Barcode engine not loaded. Check js/bwip-js-min.js.";
+      el.loading.classList.add("failed");
       return;
     }
 
-    let made = 0;
-    lines.forEach(function (line, i) {
-      const card = document.createElement("div");
-      card.className = "batch-item";
+    const text = buildData();
+    setReady(false);
+
+    if (!text) {
+      el.canvas.hidden = true;
+      el.loading.hidden = false;
+      el.loading.textContent = "Fill the required fields.";
+      el.status.textContent = "";
+      el.meta.textContent = "";
+      el.encoded.textContent = "";
+      setLamp("waiting");
+      return;
+    }
+
+    try {
+      const o = options(text);
+      bwipjs.toCanvas(el.canvas, o);
+      state.svg = bwipjs.toSVG(o);
+      el.canvas.hidden = false;
+      el.loading.hidden = true;
+      el.status.className = "status ok";
+      el.status.textContent = "Drawn.";
+      el.encoded.textContent = text;
+
+      el.meta.textContent = "";
+      const bits = [
+        state.format.label,
+        `${el.canvas.width} × ${el.canvas.height} px`,
+        `${new TextEncoder().encode(text).length} bytes`
+      ];
+      bits.forEach(b => {
+        const s = document.createElement("span");
+        s.textContent = b;
+        el.meta.append(s);
+      });
+
+      setReady(true);
+      setLamp("ready");
+    } catch (err) {
+      el.canvas.hidden = true;
+      el.loading.hidden = false;
+      el.loading.textContent = "This data does not fit that barcode type.";
+      el.loading.classList.add("failed");
+      el.status.className = "status err";
+      el.status.textContent = String(err && err.message || err);
+      setLamp("error");
+    }
+  }
+
+  function setReady(v) {
+    state.ready = v;
+    el.dlPng.disabled = !v;
+    el.dlSvg.disabled = !v;
+    el.copySvg.disabled = !v;
+  }
+
+  function setLamp(text) {
+    if (el.lamp) el.lamp.textContent = text;
+  }
+
+  /* ---------- downloads ---------- */
+
+  function filename(ext) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    return `${state.format.bcid}-${stamp}.${ext}`;
+  }
+
+  function save(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function downloadPNG() {
+    if (!state.ready) return;
+    el.canvas.toBlob(b => b && save(b, filename("png")), "image/png");
+  }
+
+  function downloadSVG() {
+    if (!state.ready) return;
+    save(new Blob([state.svg], { type: "image/svg+xml" }), filename("svg"));
+  }
+
+  async function copySVG() {
+    if (!state.ready) return;
+    try {
+      await navigator.clipboard.writeText(state.svg);
+      el.status.className = "status ok";
+      el.status.textContent = "SVG copied.";
+    } catch (e) {
+      el.status.className = "status err";
+      el.status.textContent = "Clipboard blocked by the browser.";
+    }
+  }
+
+  /* ---------- confirmation ---------- */
+
+  function confirmThen(fn) {
+    pending = fn;
+    el.confirm.hidden = false;
+    el.confirmYes.focus();
+  }
+
+  function closeConfirm() {
+    el.confirm.hidden = true;
+    pending = null;
+  }
+
+  el.confirmYes.addEventListener("click", () => {
+    const fn = pending;
+    closeConfirm();
+    if (fn) fn();
+  });
+  el.confirmNo.addEventListener("click", closeConfirm);
+  el.confirm.addEventListener("click", e => { if (e.target === el.confirm) closeConfirm(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !el.confirm.hidden) closeConfirm();
+  });
+
+  /* ---------- batch ---------- */
+
+  function renderBatch() {
+    const lines = el.batchData.value.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 200);
+    el.batchGrid.textContent = "";
+    state.batch = [];
+
+    if (!lines.length) {
+      const p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "Nothing to draw yet. One line per barcode.";
+      el.batchGrid.append(p);
+      el.batchMeta.textContent = "";
+      return;
+    }
+
+    const o = options("");
+    o.includetext = true;
+
+    lines.forEach((line, i) => {
+      const item = document.createElement("div");
+      item.className = "batch-item";
       const thumb = document.createElement("div");
       thumb.className = "thumb";
-      const label = document.createElement("div");
-      label.className = "data";
-      label.textContent = line;
-      card.append(thumb, label);
+      const c = document.createElement("canvas");
+      const data = document.createElement("p");
+      data.className = "data";
+      data.textContent = line;
 
       try {
-        const canvas = document.createElement("canvas");
-        bwipjs.toCanvas(canvas, barcodeOptions(line));
-        thumb.appendChild(canvas);
-        const baseName = String(i + 1).padStart(3, "0") + "_" + fmt.id + "_" + safeName(line);
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "btn";
-        button.textContent = "Download PNG";
-        button.addEventListener("click", function () { downloadCanvas(canvas, baseName); });
-        card.appendChild(button);
-        batchItems.push({ canvas: canvas, baseName: baseName });
-        made++;
+        bwipjs.toCanvas(c, Object.assign({}, o, { text: line }));
+        thumb.append(c);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.textContent = "PNG";
+        btn.addEventListener("click", () => {
+          c.toBlob(b => b && save(b, `${state.format.bcid}-${i + 1}.png`), "image/png");
+        });
+        item.append(thumb, data, btn);
+        state.batch.push({ line, canvas: c });
       } catch (err) {
-        const problem = document.createElement("div");
-        problem.className = "err";
-        problem.textContent = friendlyError(err);
-        thumb.appendChild(problem);
+        thumb.textContent = "✕";
+        const e = document.createElement("p");
+        e.className = "err";
+        e.textContent = String(err && err.message || err);
+        item.append(thumb, data, e);
       }
-      el.batchGrid.appendChild(card);
+
+      el.batchGrid.append(item);
     });
 
-    el.batchMeta.textContent = made + " of " + lines.length + " made · " + fmt.name;
-    el.batchDlAll.disabled = made === 0;
+    el.batchMeta.textContent = `${state.batch.length} of ${lines.length} drawn`;
   }
 
-  el.batchDlAll.addEventListener("click", async function () {
-    // A short pause between files stops the browser from blocking them.
-    for (const item of batchItems) {
-      downloadCanvas(item.canvas, item.baseName);
-      await new Promise(function (r) { setTimeout(r, 250); });
-    }
-  });
+  function downloadBatch() {
+    state.batch.forEach((b, i) => {
+      setTimeout(() => b.canvas.toBlob(blob => blob && save(blob, `${state.format.bcid}-${i + 1}.png`), "image/png"), i * 120);
+    });
+  }
 
-  // ---------------------------------------------------------------------
-  // 10. Switching modes and reacting to changes
-  // ---------------------------------------------------------------------
+  /* ---------- modes ---------- */
+
   function setMode(mode) {
     state.mode = mode;
-    const batch = mode === "batch";
-    el.tabSingle.setAttribute("aria-selected", String(!batch));
-    el.tabBatch.setAttribute("aria-selected", String(batch));
-    el.singleView.hidden = batch;
-    el.batchView.hidden = !batch;
-    el.templateStep.hidden = batch;
-    el.fieldsStep.hidden = batch;
-    el.batchStep.hidden = !batch;
-    fillFormatMenu();
-    update();
+    const single = mode === "single";
+    el.singleView.hidden = !single;
+    el.batchView.hidden = single;
+    el.fieldsStep.hidden = !single;
+    el.batchStep.hidden = single;
+    el.tabSingle.setAttribute("aria-selected", String(single));
+    el.tabBatch.setAttribute("aria-selected", String(!single));
+    single ? draw() : renderBatch();
   }
 
-  // update() is called on every change. The short timer waits until you
-  // pause typing for a moment, so the barcode isn't redrawn on every key.
-  let timer = null;
-  function update() {
-    el.scaleOut.textContent = el.scale.value + "×";
-    el.heightOut.textContent = el.height.value + " mm";
-    el.paddingOut.textContent = el.padding.value + " px";
-    if (typeof bwipjs === "undefined") return;
-    clearTimeout(timer);
-    timer = setTimeout(function () {
-      if (state.mode === "batch") renderBatch(); else renderSingle();
-      saveSettings();
-    }, 80);
-  }
+  /* ---------- wiring ---------- */
 
-  el.template.addEventListener("change", function () { chooseTemplate(el.template.value); });
-
-  el.format.addEventListener("change", function () {
-    applyFormatUI();
-    // In free-text mode, swap in an example that suits the new type
-    // if the box still holds another type's example.
-    if (state.template === "text") {
-      const v = state.values.text || {};
-      const isExample = !v.text || FORMATS.some(function (g) {
-        return g.items.some(function (f) { return f.sample === v.text; });
-      });
-      if (isExample) { state.values.text = sampleValues(TEMPLATE_BY_ID.text); renderFields(); }
-    }
-    update();
-  });
-
-  el.sampleBtn.addEventListener("click", function () {
-    state.values[state.template] = sampleValues(TEMPLATE_BY_ID[state.template]);
+  el.template.addEventListener("change", () => {
+    state.template = BARCODE_TEMPLATES.find(t => t.id === el.template.value) || BARCODE_TEMPLATES[0];
+    el.format.value = state.template.format;
+    applyFormat(state.template.format);
     renderFields();
-    update();
   });
 
-  el.clearBtn.addEventListener("click", function () {
-    state.values[state.template] = {};
-    renderFields();
-    update();
+  el.format.addEventListener("change", () => applyFormat(el.format.value));
+
+  el.sampleBtn.addEventListener("click", () => {
+    el.fields.querySelectorAll("[data-sample]").forEach(n => { n.value = n.dataset.sample; });
+    scheduleDraw();
   });
 
-  ["batch", "scale", "height", "padding", "fg", "bgc"].forEach(function (k) {
-    el[k].addEventListener("input", update);
-  });
-  el.showtext.addEventListener("change", update);
-  el.tabSingle.addEventListener("click", function () { setMode("single"); });
-  el.tabBatch.addEventListener("click", function () { setMode("batch"); });
-  $("settings").addEventListener("submit", function (e) { e.preventDefault(); });
-
-  // ---------------------------------------------------------------------
-  // 11. Start-up
-  // ---------------------------------------------------------------------
-  const saved = loadSettings();
-  if (!saved) el.batch.value = "SKU-10021\nSKU-10022\nSKU-10023\nSKU-10024";
-
-  el.rotate.querySelectorAll("button").forEach(function (b) {
-    b.setAttribute("aria-pressed", String(b.dataset.v === state.rotate));
+  el.clearBtn.addEventListener("click", () => {
+    el.fields.querySelectorAll("[name]").forEach(n => {
+      if (n.type === "checkbox") n.checked = false;
+      else n.value = "";
+    });
+    scheduleDraw();
   });
 
-  if (typeof bwipjs === "undefined") {
-    el.loading.textContent = "Couldn't load the barcode engine. Check your internet connection, " +
-      "or put bwip-js-min.js in the js folder (see the README).";
-    el.loading.classList.add("failed");
-    return;
-  }
-  el.loading.remove();
+  el.scale.addEventListener("input", () => { el.scaleOut.textContent = el.scale.value + "×"; scheduleDraw(); });
+  el.height.addEventListener("input", () => { el.heightOut.textContent = el.height.value + " mm"; scheduleDraw(); });
+  el.padding.addEventListener("input", () => { el.paddingOut.textContent = el.padding.value + " px"; scheduleDraw(); });
+  el.fg.addEventListener("input", scheduleDraw);
+  el.bgc.addEventListener("input", scheduleDraw);
+  el.showtext.addEventListener("change", scheduleDraw);
 
-  el.template.value = state.template;
-  fillFormatMenu();
-  if (saved && FORMAT_BY_ID[saved.format]) {
-    el.format.value = saved.format;
-    if (el.format.value !== saved.format) fillFormatMenu(); // saved type not allowed any more
-    applyFormatUI();
-  }
-  if (!state.values[state.template]) state.values[state.template] = sampleValues(TEMPLATE_BY_ID[state.template]);
+  el.rotate.querySelectorAll("button").forEach(b => {
+    b.addEventListener("click", () => {
+      state.rotate = b.dataset.v;
+      el.rotate.querySelectorAll("button").forEach(o => o.setAttribute("aria-pressed", String(o === b)));
+      scheduleDraw();
+    });
+  });
+
+  el.tabSingle.addEventListener("click", () => setMode("single"));
+  el.tabBatch.addEventListener("click", () => setMode("batch"));
+  el.batchData.addEventListener("input", () => { clearTimeout(drawTimer); drawTimer = setTimeout(renderBatch, 300); });
+
+  el.dlPng.addEventListener("click", () => confirmThen(downloadPNG));
+  el.dlSvg.addEventListener("click", () => confirmThen(downloadSVG));
+  el.copySvg.addEventListener("click", copySVG);
+  el.batchDlAll.addEventListener("click", () => confirmThen(downloadBatch));
+
+  /* ---------- start ---------- */
+
+  el.scaleOut.textContent = el.scale.value + "×";
+  el.heightOut.textContent = el.height.value + " mm";
+  el.paddingOut.textContent = el.padding.value + " px";
+
+  el.template.value = state.template.id;
+  el.format.value = state.template.format;
+  applyFormat(state.template.format);
   renderFields();
-  setMode(state.mode);
 })();
